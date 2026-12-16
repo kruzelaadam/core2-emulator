@@ -59,13 +59,18 @@ td:first-child { color: var(--dim); }
 #glass .px { fill: #1e2023; cursor: pointer; }
 #glass .px.on { fill: #d3d7d3; }
 #glass .px.sel { fill: var(--hot); }
-#glass .tick { fill: #0b0c0d; cursor: pointer; }
+#glass .rulebar { fill: #1e2023; }
+#glass .tick { fill: #18191c; cursor: pointer; }
 #glass .tick.on { fill: #d3d7d3; }
 #glass .tick.sel { fill: var(--hot); }
 #glass .ic { color: #2d3034; cursor: pointer; font-weight: 700; font-family: system-ui, sans-serif; }
 #glass .ic.on { color: #d3d7d3; }
 #glass .ic.sel { color: var(--hot); }
 #glass .print { fill: #d8dbe0; font-weight: 700; font-family: system-ui, sans-serif; }
+#glass .paint { fill: #c3c7c9; }
+#glass .paint, #glass #glassSegs .print { pointer-events: none; }
+#glass .label { font-family: Bahnschrift, 'DIN Alternate', 'Arial Narrow', sans-serif; font-weight: 600; }
+#glass .logo { font-family: 'Century Gothic', Futura, system-ui, sans-serif; font-weight: 700; }
 #glass .btn .cap { fill: #1c1e20; stroke: #3a3d41; }
 #glass .btn .rib { fill: #2e3135; }
 #glass .btn.down .cap { fill: #1c3d2c; stroke: var(--accent); }
@@ -75,8 +80,7 @@ td:first-child { color: var(--dim); }
 .keys { color: var(--dim); font: 12px var(--mono); margin: 4px 0 0; }
 .keys kbd { color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
 .lcdside { flex: 1; min-width: 300px; }
-.mx { overflow-x: auto; }
-#lcdMatrix { display: block; cursor: crosshair; }
+#lcdMatrix { display: block; max-width: 100%; height: auto; cursor: crosshair; }
 #lcdStatus, #lcdInfo { font: 12px var(--mono); color: var(--dim); min-height: 1.4em; }
 #lcdStatus { color: var(--text); }
 #lcdWiring { width: 100%; height: 180px; margin: 6px 0; background: #22262e; color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: 11px var(--mono); }
@@ -116,14 +120,13 @@ td:first-child { color: var(--dim); }
         <div class="row" style="margin:6px 0">
           <label>matrix <select id="lcdArea"><option value="shown">shown area</option><option value="0">area 0</option><option value="1">area 1</option></select></label>
         </div>
-        <div class="mx"><canvas id="lcdMatrix" width="734" height="78"></canvas></div>
+        <canvas id="lcdMatrix" width="606" height="270"></canvas>
         <div id="lcdInfo">hover a glass segment or a matrix cell</div>
         <details style="margin-top:8px">
           <summary>glass wiring, segment → [SEG, COM]</summary>
           <textarea id="lcdWiring" spellcheck="false"></textarea>
           <div class="row"><button id="lcdApply" type="button">Apply</button><button id="lcdDefault" type="button">Placeholder</button></div>
         </details>
-        <p class="hint">Matrix is the display RAM as LCD32B scans it (duty, DSPAR, SEGREV/COMREV); glass is the pin state (DSPC, DSPREV, COMxDEN). Green = bit set and on the glass map, amber = set but unmapped. Text bands are the app's own table: pixel (x, y) is SEG x, COM y, 49×7 / 49×14 / 49×7 on SEG 1–49 at COM 2–8 / 9–22 / 24–30. The row under ALTI BARO COMP DIVE is the same 49 pixels at COM 23 (alti 1–8, baro 11–19, comp 23–31, dive 35–42, tool 47–49). SEG 46 COM 23 is the back arrow. Those four words and the vertical divider are paint, not segments. Battery is two glyphs (empty shell, full fill), the seven marks after it are the 3 h + 3 h baro trend (up, down, level, dot, up, down, level), waves under the battery are the snorkel mark. Bluetooth and the corner arrows are wired; the other status glyphs sit on SEG 200 until their pin is known. The 120 dots inside the bezel are the compass bearing and the seconds tick (one segment each, firmware walk order). Click a segment, then the matrix cell it should be. Saved in this browser. A matrix click with nothing selected flips that RAM bit.</p>
       </div>
     </div>
   </section>

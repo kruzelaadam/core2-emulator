@@ -12,9 +12,12 @@
 // SEG = seg + sx*x + sy*y and COM = com + cx*x + cy*y; icons map to one
 // [SEG, COM] each. The 120-tick compass/seconds ring is the walk at
 // file 0x42054 (count byte 0x78 at 0x575e8): index order is clockwise
-// around the glass, placed by the segment's own (SEG, COM). Icons whose
+// around the glass, index i at i*3 deg. Icons whose
 // pin is not known yet sit at SEG 200 (outside the 72-SEG scan) so a
 // stray RAM bit cannot light them. Overrides live in localStorage.
+//
+// Geometry is measured off Suunto's 4000 px straight-on render, scaled so
+// the black glass is R = 142.
 (function () {
   'use strict';
 
@@ -28,14 +31,19 @@
   const CY = 180;
   const R = 142;
 
-  // Glass geometry in viewBox units, w x h dots at pitch p. Band sizes from
-  // the firmware; pitches and positions from a straight-on product photo
-  // (the big band's dots are 1.26x the time dots).
+  // w x h dots from (x, y) at pitch px by py, gap between dots. Big-band dots
+  // are taller than wide. The mode row has no gap: lit pieces join into one
+  // line under the label.
   const FIELDS = {
-    top: { w: 49, h: 7, x: 92.4, y: 97.3, p: 3.58 },
-    big: { w: 49, h: 14, x: 77.4, y: 140, p: 4.165 },
-    bottom: { w: 49, h: 7, x: 92.4, y: 242, p: 3.58 },
+    top: { w: 49, h: 7, x: 91.25, y: 96.25, px: 3.638, py: 3.643, gap: 0.35 },
+    big: { w: 49, h: 14, x: 75.9, y: 131.9, px: 4.23, py: 5.436, gap: 0.4 },
+    rule: { w: 49, h: 1, x: 75, y: 231, px: 4.233, py: 4, gap: 0 },
+    bottom: { w: 49, h: 7, x: 91.25, y: 242.75, px: 3.638, py: 3.643, gap: 0.35 },
   };
+  const RING_IN = 132.5;
+  const RING_OUT = 140.2;
+  const RING_W = 3.5;
+  const DARK = '#0b0c0d';
 
   // Case buttons by compass angle -> P2 bit (active low). next and back are
   // confirmed against the setup wizard, lock passes the app's button-lock
@@ -74,8 +82,8 @@
     // SEG 200 is outside the scan, so these stay dark until the pin is known.
     // Full battery is the three lit cells SEG 10-12, COM 1. Empty is the
     // other glyph and is still unmapped.
-    ['weather', 'sun', 'divider', 'lock', 'alarm', 'menu', 'mark',
-      'alti', 'baro', 'comp', 'dive', 'alti_u', 'baro_u', 'comp_u', 'dive_u'].forEach((n, k) => { icons[n] = [200, k]; });
+    ['waves', 'trend', 'trend_lu', 'trend_l', 'trend_ld', 'trend_ru', 'trend_r', 'trend_rd',
+      'lock', 'alarm', 'down'].forEach((n, k) => { icons[n] = [200, k]; });
     // Full battery is SEG 10-12 COM 1. Bluetooth, up, next and the back
     // arrow (SEG 46 COM 23) are the pins already confirmed on the watch.
     icons.battery = [[10, 1], [11, 1], [12, 1]];
@@ -84,6 +92,7 @@
       fields: {
         top: Object.assign({ seg: 1, com: 2 }, id),
         big: Object.assign({ seg: 1, com: 9 }, id),
+        rule: Object.assign({ seg: 1, com: 23 }, id),
         bottom: Object.assign({ seg: 1, com: 24 }, id),
       },
       icons,
@@ -94,7 +103,7 @@
     if (!w || typeof w !== 'object' || !w.fields || !w.icons) throw new Error('want {"fields": {...}, "icons": {...}}');
     for (const f in FIELDS) {
       const m = w.fields[f];
-      if (!m) throw new Error('fields.' + f + ' missing');
+      if (!m) continue;
       for (const k of ['seg', 'com', 'sx', 'sy', 'cx', 'cy']) {
         if (!Number.isInteger(m[k])) throw new Error('fields.' + f + '.' + k + ' must be an integer');
       }
@@ -109,11 +118,19 @@
     return w;
   }
 
+  // Maps saved before a field or glyph existed keep the placeholder for it;
+  // names the glass no longer draws are dropped.
+  function merge(saved) {
+    wiring = placeholder();
+    for (const f in wiring.fields) if (saved.fields[f]) wiring.fields[f] = saved.fields[f];
+    for (const n in wiring.icons) if (saved.icons[n]) wiring.icons[n] = saved.icons[n];
+  }
+
   function loadWiring() {
     wiring = placeholder();
     try {
       const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
-      if (saved) wiring = validate(saved);
+      if (saved) merge(validate(saved));
     } catch (e) { /* stale or bad map in storage: keep the placeholder */ }
     // Older maps put the back arrow on SEG 0. The lit menu cell is SEG 46.
     const b = wiring.icons.back;
@@ -230,101 +247,123 @@
     return [CX + r * Math.cos(a), CY + r * Math.sin(a)];
   }
 
-  // One cell is one LCD dot. Strings are rows, '#' is lit.
-  function block(g, rows) {
-    const s = 2.55;
-    const h = rows.length;
-    const w = rows[0].length;
-    const ox = -w * s / 2;
-    const oy = -h * s / 2;
-    const d = (s * 0.82).toFixed(2);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        if (rows[y][x] === '#') {
-          el('rect', {
-            x: (ox + x * s).toFixed(2), y: (oy + y * s).toFixed(2), width: d, height: d, fill: 'currentColor',
-          }, g);
-        }
-      }
-    }
+  function n2(v) {
+    return Number(v.toFixed(2));
   }
 
-  // Arrow whose tail is the local origin and whose head points along +x,
-  // then rotated. Trend tails sit on the hub so the six of them read as
-  // one cluster: diagonals out, level arrows through the dot.
-  function arrow(g, deg, len, head) {
-    const gg = el('g', { transform: 'rotate(' + deg + ')' }, g);
-    head = head || 3.2;
-    const neck = (len - 0.2).toFixed(2);
-    const tip = (len + head * 0.85).toFixed(2);
+  // Button arrow with its tip at (x, y), pointing along deg (0 = up): shaft
+  // of width w and length len from the tip, chevron arms of length arm that
+  // open 39 deg off the shaft, round arm ends, mitred tip.
+  function buttonArrow(g, x, y, deg, arm, len, w) {
+    const a = 39 * Math.PI / 180;
+    const m = w / 2 / Math.sin(a);
+    const ax = n2(arm * Math.sin(a));
+    const ay = n2(m + arm * Math.cos(a));
+    const gg = el('g', { transform: 'translate(' + x + ' ' + y + ') rotate(' + deg + ')' }, g);
     el('path', {
-      d: 'M0 -1.45H' + neck + 'V' + (-head).toFixed(2) + 'L' + tip + ' 0L' + neck + ' ' + head.toFixed(2) + 'V1.45H0Z',
+      d: 'M' + -ax + ' ' + ay + 'L0 ' + n2(m) + 'L' + ax + ' ' + ay,
+      fill: 'none', stroke: 'currentColor', 'stroke-width': w, 'stroke-linecap': 'round',
+    }, gg);
+    el('rect', { x: -w / 2, y: n2(m), width: w, height: n2(len - m), fill: 'currentColor' }, gg);
+  }
+
+  // Baro trend: one hub, three bars into it from the left (the 3 h before)
+  // and three arrows out of it to the right (the last 3 h). deg 0 is level.
+  const HUB = [155.4, 77.6];
+
+  function trendBar(g, deg, from, to) {
+    const gg = el('g', { transform: 'translate(' + HUB[0] + ' ' + HUB[1] + ') rotate(' + deg + ')' }, g);
+    el('rect', { x: -to, y: -1.75, width: to - from, height: 3.5, fill: 'currentColor' }, gg);
+  }
+
+  function trendArrow(g, deg, from, base, tip) {
+    const gg = el('g', { transform: 'translate(' + HUB[0] + ' ' + HUB[1] + ') rotate(' + deg + ')' }, g);
+    el('path', {
+      d: 'M' + from + ' -1.75H' + base + 'V-3.5L' + tip + ' 0L' + base + ' 3.5V1.75H' + from + 'Z',
       fill: 'currentColor',
     }, gg);
   }
 
+  // Absolute glass coordinates. Cut-outs are glass colour so they stay dark
+  // whether the segment is lit or not.
   const ART = {
     battery: (g) => {
-      el('path', { d: 'M-9 -4.5h16v9h-16z M-7.6 -3.1v6.2h13.2v-6.2z', 'fill-rule': 'evenodd', fill: 'currentColor' }, g);
-      el('rect', { x: 7, y: -2, width: 1.8, height: 4, fill: 'currentColor' }, g);
-      el('rect', { x: -6.4, y: -1.9, width: 3.6, height: 3.8, fill: 'currentColor' }, g);
+      el('path', { d: 'M119 71h15.25v8.25H119z M119.75 71.75v6.75h13.75v-6.75z', 'fill-rule': 'evenodd', fill: 'currentColor' }, g);
+      el('rect', { x: 134.25, y: 73.3, width: 1.75, height: 3.6, fill: 'currentColor' }, g);
+      el('rect', { x: 120.75, y: 72.75, width: 1.75, height: 5, fill: 'currentColor' }, g);
+      el('rect', { x: 123.25, y: 72.75, width: 9.25, height: 5, fill: 'currentColor' }, g);
     },
-    weather: (g) => {
-      el('path', { d: 'M-10 5V1Q-7.5 -3 -5 1T0 1T5 1T10 1V5Z', fill: 'currentColor' }, g);
+    waves: (g) => {
+      el('path', {
+        d: 'M101.75 91.5V87.3L107.5 82.75C109.6 86.4 116.9 86.4 119.1 82.75C121.3 86.4 128.6 86.4 130.75 82.75L136.5 87.3V91.5Z',
+        fill: 'currentColor',
+      }, g);
     },
-    sun: (g) => {
-      el('circle', { r: 2.6, fill: 'currentColor' }, g);
-      el('path', { d: 'M-3 -3L-6 -6M-3 3L-6 6M3 3L6 6M3 -3L6 -6M-4 0H-9M4 0H10M7 -3L10 0L7 3', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-    },
-    divider: (g) => {
-      el('rect', { x: -0.8, y: -7, width: 1.6, height: 14, fill: 'currentColor' }, g);
-    },
+    trend: (g) => el('circle', { cx: HUB[0], cy: HUB[1], r: 3.375, fill: 'currentColor' }, g),
+    trend_lu: (g) => trendBar(g, 45, 6, 15.3),
+    trend_l: (g) => trendBar(g, 0, 5.65, 14.4),
+    trend_ld: (g) => trendBar(g, -45, 6, 15.3),
+    trend_ru: (g) => trendArrow(g, -45, 6.1, 13.2, 19.3),
+    trend_r: (g) => trendArrow(g, 0, 5.85, 14.2, 20.35),
+    trend_rd: (g) => trendArrow(g, 45, 6.1, 13.2, 19.3),
     lock: (g) => {
-      el('path', { d: 'M-3 -1V-3.5A3 3 0 0 1 3 -3.5V-1', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-      el('rect', { x: -5, y: -1, width: 10, height: 7.5, rx: 1, fill: 'currentColor' }, g);
-      el('rect', { x: -0.6, y: 1, width: 1.2, height: 3, fill: '#0b0c0d' }, g);
+      el('path', { d: 'M192.13 79.75V77A3.13 3.13 0 0 1 198.38 77V79.75', stroke: 'currentColor', 'stroke-width': 2.25, fill: 'none' }, g);
+      el('rect', { x: 188.25, y: 79.75, width: 14, height: 9.25, rx: 1.2, fill: 'currentColor' }, g);
+      el('rect', { x: 194.25, y: 82, width: 2, height: 5, rx: 1, fill: DARK }, g);
     },
     alarm: (g) => {
-      el('circle', { cy: 0.5, r: 4.6, stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-      el('circle', { cx: -4.4, cy: -4.2, r: 1.9, fill: 'currentColor' }, g);
-      el('circle', { cx: 4.4, cy: -4.2, r: 1.9, fill: 'currentColor' }, g);
-      el('path', { d: 'M0 -2V0.8H2.2M-3.4 4.6L-5 6.6M3.4 4.6L5 6.6', stroke: 'currentColor', 'stroke-width': 1.2, fill: 'none' }, g);
+      el('circle', { cx: 217.05, cy: 81.8, r: 6.45, fill: 'currentColor' }, g);
+      el('ellipse', { cx: 211.8, cy: 74.6, rx: 2.6, ry: 1.6, transform: 'rotate(-40 211.8 74.6)', fill: 'currentColor' }, g);
+      el('ellipse', { cx: 222.3, cy: 74.6, rx: 2.6, ry: 1.6, transform: 'rotate(40 222.3 74.6)', fill: 'currentColor' }, g);
+      el('path', { d: 'M213.1 86.4L211.4 88.1M221 86.4L222.7 88.1', stroke: 'currentColor', 'stroke-width': 1.3, 'stroke-linecap': 'round', fill: 'none' }, g);
+      el('path', { d: 'M217.05 76.5V82.4L214.7 83.1', stroke: DARK, 'stroke-width': 1.4, fill: 'none' }, g);
     },
     bluetooth: (g) => {
-      el('ellipse', { rx: 4.6, ry: 7, fill: 'currentColor' }, g);
-      el('path', { d: 'M-2.2 -2.6L2.2 1.6L0 3.8V-3.8L2.2 -1.6L-2.2 2.6', stroke: '#0b0c0d', 'stroke-width': 1, fill: 'none' }, g);
+      el('rect', { x: 233, y: 72.5, width: 12.5, height: 17, rx: 6.25, ry: 6.25, fill: 'currentColor' }, g);
+      el('path', { d: 'M236 77.6L242.4 84.3L239 87.7V74.6L242.4 78L236 84.7', stroke: DARK, 'stroke-width': 1.2, fill: 'none' }, g);
     },
-    menu: (g) => {
-      for (const y of [-4, -0.9, 2.2]) el('rect', { x: -5, y, width: 10, height: 1.8, fill: 'currentColor' }, g);
-    },
-    up: (g) => {
-      el('path', { d: 'M-4 4L4 -4M-1 -4H4V1', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-    },
-    next: (g) => {
-      el('path', { d: 'M-5 0H5M1 -4L5 0L1 4', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-    },
-    down: (g) => {
-      el('path', { d: 'M-4 -4L4 4M4 -1V4H-1', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-    },
+    up: (g) => buttonArrow(g, 280, 102, 0, 7, 14, 3.35),
+    next: (g) => buttonArrow(g, 306.9, 180.1, 90, 8, 17.65, 3.35),
+    down: (g) => buttonArrow(g, 280, 261.5, 180, 7, 14, 3.35),
     back: (g) => {
-      el('path', { d: 'M4.5 4A5 5 0 1 0 -3.5 -2.5M-3.5 -2.5V2M-3.5 -2.5H1', stroke: 'currentColor', 'stroke-width': 1.6, fill: 'none' }, g);
-    },
-    mark: (g) => {
-      el('path', { d: 'M0 -3L3.4 3H-3.4Z', fill: 'currentColor' }, g);
+      el('path', {
+        d: 'M80.9 247.3L75.85 251.2L80.9 255.1M75.85 251.2H83.44A3.95 3.95 0 0 1 83.44 259.1H79.1',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 2.3, 'stroke-linecap': 'round',
+      }, g);
     },
   };
 
-  function word(g, text, size) {
-    const t = el('text', { 'text-anchor': 'middle', 'font-size': size, y: size * 0.36, fill: 'currentColor' }, g);
-    t.textContent = text;
+  const ICON_BOX = {
+    battery: [118, 70, 19, 10.5],
+    waves: [101, 82, 36, 10],
+    trend: [151.5, 73.7, 7.8, 7.8],
+    trend_lu: [142, 64, 10, 10],
+    trend_l: [140.5, 75.5, 10, 4],
+    trend_ld: [142, 81, 10, 10],
+    trend_ru: [158.5, 63.5, 11, 11],
+    trend_r: [160.5, 74, 16, 7.5],
+    trend_rd: [158.5, 80.5, 11, 11],
+    lock: [187.5, 72, 15.5, 17.5],
+    alarm: [209, 72, 16, 17.5],
+    bluetooth: [232.5, 72, 13.5, 18],
+    up: [273, 101, 14, 16],
+    next: [288.5, 172.5, 19, 15.5],
+    down: [273, 246.5, 14, 16],
+    back: [73, 245.5, 17, 15.5],
+  };
+
+  function iconAt(parent, name) {
+    const g = el('g', { class: 'ic', 'data-id': 'icon:' + name }, parent);
+    const b = ICON_BOX[name];
+    el('rect', { x: b[0], y: b[1], width: b[2], height: b[3], fill: 'transparent' }, g);
+    ART[name](g);
+    iconEls[name] = g;
   }
 
-  function iconAt(parent, name, x, y, draw, hit) {
-    const g = el('g', { class: 'ic', 'data-id': 'icon:' + name, transform: 'translate(' + x + ' ' + y + ')' }, parent);
-    const h = hit || [-8, -7, 16, 14];
-    el('rect', { x: h[0], y: h[1], width: h[2], height: h[3], fill: 'transparent' }, g);
-    draw(g);
-    iconEls[name] = g;
+  // Paint on the glass: always visible, not a segment.
+  function printText(g, text, x, base, size, len, cls) {
+    const t = el('text', { x, y: base, 'font-size': size, textLength: len, lengthAdjust: 'spacingAndGlyphs', class: cls }, g);
+    t.textContent = text;
   }
 
   function buildCase(svg) {
@@ -363,17 +402,9 @@
       }
     }
 
-    // Glass: metal ring, black LCD, printed ticks, north triangle, logo.
+    // Glass: metal ring, black LCD. The print goes on after the segments.
     el('circle', { cx: CX, cy: CY, r: R + 3, fill: '#2a2d31' }, svg);
-    el('circle', { cx: CX, cy: CY, r: R, fill: '#0b0c0d' }, svg);
-    for (let deg = 30; deg < 360; deg += 30) {
-      const a = polar(deg, R - 7);
-      const b = polar(deg, R - 1);
-      el('path', { d: 'M' + a[0] + ' ' + a[1] + 'L' + b[0] + ' ' + b[1], stroke: '#d8dbe0', 'stroke-width': 2, 'stroke-linecap': 'round' }, svg);
-    }
-    el('path', { d: 'M' + CX + ' ' + (CY - R + 3) + 'l4 7h-8z', fill: '#d8dbe0' }, svg);
-    const logo = el('text', { x: CX, y: 293, 'text-anchor': 'middle', class: 'print', 'font-size': 10, 'letter-spacing': '0.08em' }, svg);
-    logo.textContent = 'SUUNTO';
+    el('circle', { cx: CX, cy: CY, r: R, fill: DARK }, svg);
 
     // Hit areas on top of the bezel: the caps only stick out 10 units.
     for (const b of BUTTONS) {
@@ -437,54 +468,49 @@
 
     for (const f in FIELDS) {
       const F = FIELDS[f];
-      if (F.h > 1) {
-        const pad = F.p;
-        el('rect', { x: F.x - pad, y: F.y - pad, width: F.w * F.p + 2 * pad, height: F.h * F.p + 2 * pad, rx: 1, class: 'band' }, g);
-      } else {
-        el('rect', {
-          x: F.x - 1.5, y: F.y - 1.2, width: F.w * F.p + 3, height: F.p + 2.4, class: 'band',
-        }, g);
-      }
+      // The mode row reads as one bar even where no segment sits under it.
+      el('rect', { x: F.x, y: F.y, width: n2(F.w * F.px), height: n2(F.h * F.py), class: F.gap ? 'band' : 'rulebar' }, g);
       fieldEls[f] = new Array(F.w * F.h);
-      const s = (F.p * 0.84).toFixed(2);
+      // Gapless pieces overlap a little so anti-aliasing leaves no seam.
+      const ov = F.gap ? 0 : 0.35;
+      const w = n2(F.px - F.gap + ov);
+      const h = n2(F.py - F.gap);
       for (let y = 0; y < F.h; y++) {
         for (let x = 0; x < F.w; x++) {
           // Column 45 of the mode row is the back arrow, not an underline dot.
           if (f === 'rule' && x === 45) continue;
           fieldEls[f][y * F.w + x] = el('rect', {
-            x: (F.x + x * F.p).toFixed(2), y: (F.y + y * F.p).toFixed(2), width: s, height: s,
+            x: n2(F.x + x * F.px + (F.gap - ov) / 2), y: n2(F.y + y * F.py + F.gap / 2), width: w, height: h,
             class: 'px', 'data-id': f + ':' + x + ':' + y,
           }, g);
         }
       }
     }
 
-    // 120 compass/seconds pixels. (SEG, COM) projects onto the circle the
-    // same way the matrix perimeter sits on the round glass: 12 o'clock is
-    // the middle of COM 0, 3 o'clock is SEG 50.
-    const RING_R = 136;
     for (let i = 0; i < RING.length; i++) {
-      const sc = RING[i];
-      let deg = Math.atan2(sc[0] - 25, -(sc[1] - 15.5)) * 180 / Math.PI;
-      if (deg < 0) deg += 360;
-      const p = polar(deg, RING_R);
       ringEls.push(el('rect', {
-        x: (p[0] - 1.2).toFixed(2), y: (p[1] - 1.2).toFixed(2), width: 2.4, height: 2.4,
+        x: CX - RING_W / 2, y: CY - RING_OUT, width: RING_W, height: n2(RING_OUT - RING_IN),
+        transform: 'rotate(' + i * 3 + ' ' + CX + ' ' + CY + ')',
         class: 'tick', 'data-id': 'ring:' + i,
       }, g));
     }
-    // North triangle is enamel and sits on top of the 12-o'clock ticks.
-    el('path', { d: 'M' + CX + ' ' + (CY - R + 3) + 'l4 7h-8z', fill: '#d8dbe0' }, g);
 
-    [['battery', 133, 79], ['weather', 122, 89], ['sun', 161, 80], ['divider', 181, 80], ['lock', 197, 80], ['alarm', 216, 80], ['bluetooth', 237, 80]]
-      .forEach(([n, x, y]) => iconAt(g, n, x, y, ART[n]));
-    [['alti', 'ALTI', 94, 26], ['baro', 'BARO', 137, 34], ['comp', 'COMP', 188, 38], ['dive', 'DIVE', 235, 30]].forEach(([n, text, x, w]) => {
-      iconAt(g, n, x, 222, (k) => word(k, text, 12));
-      iconAt(g, n + '_u', x, 231.5, (k) => el('rect', { x: -w / 2, y: -0.9, width: w, height: 1.8, fill: 'currentColor' }, k));
-    });
-    iconAt(g, 'menu', 270, 222, ART.menu);
-    [['up', 294, 113], ['next', 296, 180], ['down', 293, 253], ['back', 71, 252]].forEach(([n, x, y]) => iconAt(g, n, x, y, ART[n]));
-    iconAt(g, 'mark', CX, 277, ART.mark);
+    for (const n in ART) iconAt(g, n);
+
+    const ink = el('g', { class: 'print' }, g);
+    for (let deg = 30; deg < 360; deg += 30) {
+      const a = polar(deg, 133.9);
+      const b = polar(deg, 143.4);
+      el('path', { d: 'M' + n2(a[0]) + ' ' + n2(a[1]) + 'L' + n2(b[0]) + ' ' + n2(b[1]), stroke: '#d8dbe0', 'stroke-width': 2.75, 'stroke-linecap': 'round' }, ink);
+    }
+    el('path', { d: 'M180 37L186.75 47H173.25Z' }, ink);
+    const paintInk = el('g', { class: 'paint' }, g);
+    el('rect', { x: 179.25, y: 71, width: 1.5, height: 20.25 }, paintInk);
+    [['ALTI', 79.25, 25.5], ['BARO', 120, 33.75], ['COMP', 169, 37.25], ['DIVE', 221.5, 28.75]]
+      .forEach(([t, x, len]) => printText(paintInk, t, x, 228, 15.6, len, 'label'));
+    for (const y of [217.3, 221.8, 226.4]) el('rect', { x: 265.5, y, width: 12.75, height: 2.1 }, paintInk);
+    el('path', { d: 'M179.9 276.5L184 282.5H175.8Z' }, paintInk);
+    printText(paintInk, 'SUUNTO', 150.5, 297.5, 13.8, 59.25, 'logo');
 
     const pick = (ev) => {
       const t = ev.target.closest('[data-id]');
@@ -716,7 +742,7 @@
     box.value = wiringText();
     document.getElementById('lcdApply').onclick = () => {
       try {
-        wiring = validate(JSON.parse(box.value));
+        merge(validate(JSON.parse(box.value)));
         saveWiring();
         box.value = wiringText();
         paint();

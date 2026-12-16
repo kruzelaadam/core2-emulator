@@ -1,10 +1,22 @@
-# From the repo root:  renode scripts/run.resc
-# @ paths are relative to this file. The peripheral script path inside the
-# repl is absolute (runtime copy), so the process cwd does not matter.
+# From the repo root, after scripts/setup.ps1:
+#   renode scripts/run.resc
+# @ paths are resolved from the directory Renode was started in (the repo
+# root), not from this file. The platform file that actually loads is the
+# generated copy under %LOCALAPPDATA%\s1c31-tools\runtime, which carries an
+# absolute path to the peripheral script.
 
-mach add "s1c31w74"
-machine LoadPlatformDescription @../platform/s1c31w74.repl
-sysbus LoadELF @../fw/happy.elf
+python """
+import os
+runtime = os.environ.get('LOCALAPPDATA') or os.environ.get('TEMP')
+repl = os.path.join(runtime, 's1c31-tools', 'runtime', 's1c31w74.repl')
+if not os.path.isfile(repl):
+    raise Exception('missing %s; run scripts/setup.ps1 first' % repl)
+path = repl.replace('\\', '/')
+monitor.Parse('mach add "s1c31w74"')
+monitor.Parse('machine LoadPlatformDescription @%s' % path)
+"""
+
+sysbus LoadELF @fw/happy.elf
 
 start
 

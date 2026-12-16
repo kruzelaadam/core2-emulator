@@ -14,6 +14,7 @@
 .env
 .env.*
 local.properties
+*.bak
 secrets.*
 dist/
 build/
@@ -25,3 +26,5 @@ config.local.php
 log.html
 report.html
 robot_output.xml
+results-*.xml
+logs/
