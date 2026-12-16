@@ -1,5 +1,7 @@
 # Core 2 emulator
 
+![Browser console: Core 2 segment glass beside the raw LCD matrix](docs/console.png)
+
 Local [Renode](https://renode.io/) model of the Epson S1C31W74 (die mark C31W74201) used in the Suunto Core 2, plus a browser console that draws the segment LCD and the five case buttons. The CPU is a Cortex-M0+. You run it on your own machine. Nothing in this repository phones home, and the console answers only on localhost.
 
 The model is built from the chip manual's memory map and from watching what firmware actually touches: clocks, the watchdog, GPIO, the LCD32B controller, a handful of T16 timers, I2C, the RTC interrupt flags, and the display RAM. It is not a transistor-level copy of the die, and it is not a Suunto product.
