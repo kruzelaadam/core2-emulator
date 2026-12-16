@@ -26,43 +26,111 @@ This is an emulator for research and for writing firmware against the model. It 
 
 A bad image loaded into a real watch can brick it. Nothing here accepts that risk for you. See the disclaimer below before you go anywhere near real hardware.
 
-## How the model is put together
+## Hardware
 
-Renode owns the CPU, the NVIC and the mapped memories. One Python peripheral implements the register window at `0x40000000`.
+The watch is two chips, a custom segment glass, five buttons, and a few parts on I2C. This emulator runs the Epson. The Bluetooth chip is not in the model at all.
 
-| Region | Address | Size |
+### Epson S1C31W74
+
+Die mark C31W74201. The main microcontroller. Renode supplies the core (`CPU.CortexM`, `cortex-m0+`) and the NVIC. One Python peripheral at `0x40000000` (12 KiB) is every Epson register the model implements. Byte, half-word and word accesses all land on the same 16-bit registers.
+
+The clock generator is modelled, and it retunes the CPU.
+
+- Internal oscillator: 1, 2, 8, 12, 16 or 20 MHz. Frequency codes 2 and 3 stay at 8 MHz. Code 7 is the 20 MHz run clock. This die does not go past 20 MHz, so oscillator-3 codes 6 and 7 stay there too.
+- 32.768 kHz oscillator, and oscillator 3 up to 20 MHz.
+- `CLGSCLK` picks the source and the divider. That frequency is written to `PerformanceInMips` (integer, clamped to 1..20) and to the SysTick clock. At 32 kHz the core still runs at 1 MIPS, about 30 times too much code per virtual second. Renode has no fractional MIPS.
+- System-protection key `0x0096` in `SYSPROT`. Writes to the regulator select, the clock-source registers and the watchdog are ignored until that key is stored.
+- The oscillator-stable flag is an edge, not a level. Reset already has the internal oscillator enabled and the flag clear. A 0-to-1 on the enable bit sets it. Auto-trim (`IOSCSTM`) completes in the same write: the bit clears and the trim-end flag is raised. Silicon waits for the 32 kHz oscillator. The model does not.
+
+Memory, as Renode mapped memories, matching figure 4.1.1 of the chip manual rev 1.1:
+
+| Region | Address | Size | In this emulator |
+| --- | --- | --- | --- |
+| Flash | `0x00000000` | 512 KiB | Plain RAM. Your image is loaded into it. Nothing programs it, and there is no wait-state or lock controller beyond a stored `FLASHC` register. |
+| QSPI XIP | `0x00080000` | 1 MiB | Plain RAM. The QSPI block itself is not modelled. |
+| SRAM | `0x20000000` | 128 KiB | Plain RAM. A watchdog reset does not clear it. |
+| Display RAM | `0x20200000` | 1 KiB | The two LCD frame buffers. The console reads it every snapshot. |
+| USB RAM | `0x20400000` | 1 KiB | Plain RAM. There is no USB device. |
+
+### Watchdog
+
+WDT2. It is the NMI, not one of the IRQ lines. The counter clock follows the manual: internal oscillator or oscillator 3 divided by 8192..65536, or 32.768 kHz divided by 128..1024, and the divider is only counted when that oscillator is enabled. Compare is 10 bits. A kick restarts the count. Expiry either pend the NMI (exception 2, not IRQ 2) or reset the CPU, the NVIC and this peripheral. SRAM, flash and display RAM stay. The reset test depends on that. The timer is a Renode `LimitTimer` on the machine clock.
+
+### GPIO
+
+Nine ports, `P0` at `0x40000200`, each port 16 bytes: data, direction, resistor control, interrupt flags, interrupt control, chatter, mode, function select. Port interrupts share IRQ 2. Input-enabled bits read the pin. Output-enabled bits read the latch. Falling or rising edges set the interrupt flag when that edge is armed.
+
+The five case buttons are port 2, active low, with pull-ups. Nothing else on the ports is wired to a physical part. `P0.2` is the pin the firmware pulse-width modulates from a timer. The model will show that pin if firmware writes it. It does not attach a backlight, a vibrator, or a beeper to it.
+
+`0x40002FF0` is not a silicon register. A 16-bit write of `(port << 8) | levels` forces the input pins. The console uses it for the buttons.
+
+### Segment LCD
+
+The controller is the LCD32B at `0x40000800`. The glass is 72 segments by 32 commons, scanned at 1/32 duty, double buffered. Display RAM is two areas of 512 bytes. Area `n` is `0x20200000 + 0x200 * n`. One 32-bit word per segment, bit `n` is common `n`, with the segment and common reversal the firmware programs.
+
+Modelled registers, with the writable-bit masks from chapter 20.8 of the manual: clock, control, both timing registers, power, display control (`DSPAR`, reversal, display on), the two common-enable registers, the interrupt flag. Turning the module enable off clears the display-on bits. The controller does not compute pixels in Python. The browser does. `web/core_glass.js` takes the same register fields the silicon uses to decide which RAM bit is on the glass (`LDUTY`, `DSPAR`, `SEGREV`, `COMREV`, `DSPC`, `DSPREV`, `COMxDEN`) and paints them.
+
+What that paint is:
+
+- Three dot-matrix bands, 49 wide: 7 rows, 14 rows, 7 rows. Pixel `(x, y)` in a band is one segment and one common. The firmware's own layout table puts them at commons 2..8, 9..22 and 24..30, segments 1..49.
+- The mode underline, the same 49 dots on common 23. Alti, baro, compass, dive and the tool mark are slices of that row.
+- A 120-tick ring inside the bezel, one segment each, clockwise from just after 12 o'clock. The firmware uses it for the compass bearing and the seconds tick.
+- Icons whose pins are known: full battery (segments 10..12, common 1), Bluetooth (42, 1), the up and next hints (50, 4 and 50, 18), the back arrow (46, 23).
+- Icons whose pins are not known sit on segment 200, outside the scan, so a stray bit cannot light them. The empty-battery shell, the barometer trend marks, the snorkel waves, lock, alarm and the down hint are in that set.
+
+The words ALTI, BARO, COMP, DIVE, the vertical divider and the SUUNTO wordmark are drawn by the page. They are print on the glass, not segments, so no RAM bit can turn them off.
+
+### Timers
+
+Four T16 channels, because the firmware busy-waits on the preset bit of each of them. Bases and IRQ lines come from the firmware's own vector table:
+
+| Base | IRQ | What the firmware uses it for |
 | --- | --- | --- |
-| Flash | `0x00000000` | 512 KiB |
-| QSPI XIP | `0x00080000` | 1 MiB |
-| SRAM | `0x20000000` | 128 KiB |
-| Display RAM | `0x20200000` | 1 KiB |
-| USB RAM | `0x20400000` | 1 KiB |
-| Peripherals | `0x40000000` | 12 KiB window |
+| `0x40000160` | 5 | A channel whose handler clears `0x4000016A` |
+| `0x400003A0` | 7 | The channel the first bootloader's handler clears at `0x400003AA` |
+| `0x40000480` | 18 | Beep. The application handler treats the underflow as the end of the beep, and also clears `0x4000048A`. |
+| `0x40000680` | 13 | Software PWM on `P0.2`. The handler clears `0x4000068A`. |
 
-SRAM is not wiped by the watchdog reset, which matches the silicon the boot test relies on. The watchdog itself is NMI, not a normal IRQ. The internal oscillator follows the chip's frequency field, including the 32.768 kHz oscillator, and the SysTick clock is 8 MHz until firmware changes the clock tree.
+Each channel has clock, one-shot mode, run, reload, count, and a single underflow interrupt. The count register crawls while you read it, so a busy-wait can finish. There is no speaker and no lamp. The beep channel raises an IRQ. It does not make a sound. The Epson sound peripheral (its own IRQ) is not modelled either.
 
-Modelled well enough for the stock UI and the synthetic demos:
+### I2C
 
-- Clock generator and system protection key. A lot of registers ignore writes until the key is `0x0096`.
-- Watchdog (WDT2), including a reset that comes back into the ROM vector without clearing SRAM.
-- GPIO ports. P0.0 is the pin the blink and clock demos toggle.
-- LCD32B: clock, timing, power, the two frame buffers, and the scan that turns display RAM into segment and common pins.
-- T16 timers that the firmware busy-waits on.
-- I2C, including a 24xx512 EEPROM (16-bit address, page writes, erased to `0xFF`) and stand-in sensor answers (pressure, temperature, compass id) so a firmware image that probes the bus does not hang.
-- RTC interrupt flags. The model raises the 1-second flag; it does not implement every counter field, because the firmware keeps its own clock off that flag.
-- A button backdoor at `0x40002FF0`. A 16-bit write of `(port << 8) | levels` sets the input pins. The console uses it. It is not a silicon register.
+Two masters, `i2c0` at `0x400003C0` and `i2c1` at `0x400006C0`. Start, stop, address and data are faked inside the write to the control and transmit registers. Every 7-bit address ACKs, so a probe loop cannot hang. An address the model does not know is a 256-byte RAM: a write sets the pointer, further writes store, reads return the last byte.
 
-UART, USB device, sound and the radio are not modelled. Firmware that truly needs them will sit and wait.
+Three parts are real devices on the board, and only those have fixed contents.
 
-The peripheral script in git is not what Renode loads. `platform/s1c31w74.repl` contains a placeholder filename, because Renode resolves that path from its own process directory (for `renode-test`, that is the Renode install, not the repository) and a checkout path is not always ASCII. `scripts/setup.ps1` and the PHP console copy the script to `%LOCALAPPDATA%\s1c31-tools\runtime\` and write a platform file there with an absolute path. `scripts/run.resc` and `tests/boot.robot` load that generated file. The copy under AppData is disposable. Edit `platform/s1c31w74.py` in the repository, then run the console or `setup.ps1` again so the copy is refreshed.
+**24xx512 EEPROM**, 64 KiB, on `i2c0` address `0x50`. 16-bit address, 128-byte page writes that wrap inside the page, erased to `0xFF`. The firmware stores its settings as a record plus a checksum, and `0xFF` means "use the default". An all-zero EEPROM would load zeroed settings, so the model must not come up that way. The console points the part at `%LOCALAPPDATA%\s1c31-tools\runtime\eeprom.bin` and writes it back when the image writes it. The file is read when the machine is created. Delete it, or use the wipe control, and the next boot is blank again. With no file configured, the EEPROM lives only in the Renode process.
 
-## The glass
+**LPS27HHW** barometer, addresses `0x5C` and `0x5D`. `WHO_AM_I` is `0xB3`, which is the id the firmware accepts as this part. Pressure is fixed at 1013.25 hPa, stored the way the part stores it (`hPa * 4096`, little-endian at `0x28`). Temperature is fixed at 25.00 °C (`°C * 100` at `0x2B`). The data-ready bits are always set, including when the output data rate is zero, because the firmware only tests the bit. Software reset completes immediately. A stuck reset bit is, on the real part, a one-second timeout and then a dead altimeter. The numbers never change, so altitude, a barometer trend and a temperature reading do not move.
 
-`web/core_glass.js` reads a snapshot of display RAM and of the LCD32B registers.
+**BMM350** magnetometer, addresses `0x14` and `0x15`. `CHIP_ID` at register 0 is `0x33`. No sample registers are filled in. A compass heading from this model is whatever the firmware does with a chip id and zeros.
 
-The matrix on the right is the RAM as the controller scans it. The watch on the left is that pin state, drawn on a Core 2 outline. Dot bands are the firmware's own layout: 49×7, 49×14 and 49×7, plus the single-pixel mode underline. The ring is 120 segments, walked clockwise from just after 12 o'clock, one segment per tick. Hover a segment or a cell to see the SEG and COM. Click a segment, then a cell, to override a mapping; the override stays in this browser's local storage. A cell click with nothing selected flips that RAM bit, which is a poke into the running machine.
+### Real-time clock
 
-## Buttons
+RTCA at `0x400000C0`. Only the interrupt side exists. The firmware never reads the calendar counters. It keeps its own clock off the 1-second flag.
+
+A 128 Hz tick, while the RTC run bit is set, raises the 1/32 s, 1/8 s, 1/4 s, 1/2 s and 1 s flags, and from the 1 s flag the minute, hour and day flags. A second timer at 100 Hz runs the stopwatch flags (100 Hz, 10 Hz, 1 Hz) while the stopwatch run bit is set. IRQ 4 is level-high when an enabled flag is set. Flags are write-1-to-clear. The 32.768 kHz crystal is not simulated as a clock source for this. The ticks come from Renode `LimitTimer`s on the machine clock, so they follow virtual time, including the console's real-time pace.
+
+### On the Epson die, and not modelled
+
+The platform comment names these blocks, and none of them has behaviour here. A read of an unimplemented register returns 0 and logs once. A write is stored and reads back. Firmware that actually needs the block will spin.
+
+- DMA.
+- Both supply detectors. Nothing measures the battery. The battery icon is just segments.
+- UART and the SPI master.
+- QSPI. The 1 MiB window at `0x00080000` is RAM, not a serial flash.
+- The IR remote receiver.
+- USB. The 1 KiB buffer at `0x20400000` is RAM, not a device controller.
+- The on-chip sound generator. The beep timer still runs and raises its IRQ. It does not produce samples.
+- The on-chip RF converter. Bluetooth is the other chip, below, and that is not modelled either.
+
+Any T16 channel other than the four in the table above is the same: not there. The firmware's preset wait is why those four exist and the rest do not.
+
+### Nordic nRF54L10
+
+Bluetooth is not the Epson. It is a separate Nordic nRF54L10, with its own flash and its own signed image. The Epson talks to it. This emulator does not boot that chip, does not model the link, and does not speak BLE. The Bluetooth segment on the glass lights when the Epson firmware sets that bit. Nothing is paired, and nothing is advertising.
+
+### Buttons, as the case is built
 
 | Button | Where | Key | Port bit |
 | --- | --- | --- | --- |
@@ -72,7 +140,23 @@ The matrix on the right is the RAM as the controller scans it. The watch on the 
 | Lock | lower left | L | P2.3 |
 | Back | left | Backspace or ← | P2.4 |
 
-Pins are active low with pull-ups. The console posts the mask to `api.php?action=buttons`, and the model drives P2 through the backdoor above. Hold is just "down, then up": the UI presses while the pointer or key is down and releases when it goes up.
+Next and back were checked against the setup wizard. Up and down are P2.0 and P2.2. The button-lock filter in the firmware only lets P2.3 and P2.4 through, and the lock key is P2.3. The console holds the mask down while the pointer or the key is down, and releases it on the way up.
+
+## How the model is put together
+
+Renode owns the CPU, the NVIC and the mapped memories. One Python peripheral, `platform/s1c31w74.py`, is the register window. What each block does is in the hardware section above.
+
+The file in git is not what Renode loads. `platform/s1c31w74.repl` contains a placeholder filename, because Renode resolves that path from its own process directory (for `renode-test`, that is the Renode install, not the repository) and a checkout path is not always ASCII. `scripts/setup.ps1` and the PHP console copy the script to `%LOCALAPPDATA%\s1c31-tools\runtime\` and write a platform file there with an absolute path. `scripts/run.resc` and `tests/boot.robot` load that generated file. The copy under AppData is disposable. Edit `platform/s1c31w74.py` in the repository, then run the console or `setup.ps1` again so the copy is refreshed.
+
+## The glass
+
+`web/core_glass.js` reads a snapshot of display RAM and of the LCD32B registers.
+
+The matrix on the right is the RAM as the controller scans it. The watch on the left is that pin state, drawn on a Core 2 outline. Dot bands are the firmware's own layout: 49×7, 49×14 and 49×7, plus the single-pixel mode underline. The ring is 120 segments, walked clockwise from just after 12 o'clock, one segment per tick. Hover a segment or a cell to see the SEG and COM. Click a segment, then a cell, to override a mapping; the override stays in this browser's local storage. A cell click with nothing selected flips that RAM bit, which is a poke into the running machine.
+
+## Buttons
+
+The five keys are the case buttons in the hardware section. The console posts the mask to `api.php?action=buttons`, and the model drives P2 through `0x40002FF0`.
 
 ## Browser console
 
