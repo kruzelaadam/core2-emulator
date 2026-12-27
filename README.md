@@ -216,6 +216,22 @@ Three cases:
 
 `log.html`, `report.html` and `robot_output.xml` are gitignored. They contain absolute paths from the machine that ran the test.
 
+## Strict memory check
+
+Renode lets through three things that stop a real Cortex-M0+ with a HardFault or damage the image: unaligned access, access outside the memory map, and writes to flash. `scripts/strict_memory.cs` is a Renode monitor extension that reports them. After the platform is loaded, send these two lines to the monitor, for example from the Monitor box of the console. `include` needs an absolute path when Renode was not started from the repository root:
+
+```
+include @scripts/strict_memory.cs
+sysbus.cpu StrictMem "C:/temp/strict.txt"
+```
+
+The file first gets the line `alive`, which shows that the check is running (after 1000 memory accesses). After that there is one line for every offending place in the code: `UNALIGNED`, `NOMEM` or `FLASHWRITE`, with the program counter, the address, the width and the link register. An image without a problem leaves only `alive`. Emulation is several times slower with the check on.
+
+Two more differences from the watch to remember when you test:
+
+- RAM is zero when the emulator starts. On the watch it holds whatever was there before, also after flashing. Fill `0x20000000` to `0x2001FFFF` with random bytes and reset the CPU to see what your image does then.
+- At 32 kHz the core runs about 30 times more code than the chip would. A long calculation that trips the watchdog on the watch can pass here.
+
 ## Images you already have
 
 `local.properties` is gitignored. Copy the example and point it at a directory you unpacked yourself:
@@ -244,7 +260,7 @@ If you do not accept that, do not use it.
 | `platform/` | Renode platform description and the S1C31W74 peripheral model |
 | `fw/` | Synthetic Thumb examples (`happy`, `blink`, `core_demo`, `wdt_reset`, `boot0`). Sources only |
 | `web/` | PHP console, JSON API, segment-glass view |
-| `scripts/` | Setup, Renode start, snapshot and boot helpers |
+| `scripts/` | Setup, Renode start, snapshot and boot helpers, strict memory check |
 | `tests/` | Boot test for the synthetic images |
 | `local.properties.example` | Empty template for images you supply yourself |
 
