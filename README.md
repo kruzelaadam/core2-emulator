@@ -8,6 +8,24 @@ The model is built from the chip manual's memory map and from watching what firm
 
 Synthetic firmware in `fw/` is included as source and is what the boot test runs. A real watch image is not in this repository. If you already have your own images, the console can load them into the emulated flash. This project does not download firmware and does not ship any.
 
+## The three projects
+
+| Project | What it is for |
+| --- | --- |
+| **core2-emulator** (this repository) | runs a firmware image on a computer, to look at it and test it before a real watch gets it |
+| **[core2-corium](https://github.com/kruzelaadam/core2-corium)** | Corium, an alternative firmware for the Suunto Core 2: sources and build scripts |
+| **[core2-ota-flasher](https://github.com/kruzelaadam/core2-ota-flasher)** | Suunto Core 2 Flasher II, the Android app that sends an image to the watch over Bluetooth |
+
+**Getting Corium into a watch:**
+
+1. Build the Corium `.bin` from your own copy of the official firmware with [core2-corium](https://github.com/kruzelaadam/core2-corium).
+2. Optional: try it here. Upload `Bootloader1`, `Bootloader2` and the new Application together in the [browser console](#browser-console) and choose "boot App".
+3. Send it to the watch with [core2-ota-flasher](https://github.com/kruzelaadam/core2-ota-flasher). The emulator itself cannot flash a watch.
+
+The complete guide, with the way back to the official firmware, is [INSTALL.md in core2-corium](https://github.com/kruzelaadam/core2-corium/blob/main/docs/INSTALL.md).
+
+None of the three repositories contains Suunto firmware. Use your own watch and your own copy, and do not share the official firmware or a built image, because a built image contains Suunto's code too. Flashing is at your own risk.
+
 ## What works
 
 Checked on this tree:
